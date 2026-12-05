@@ -208,7 +208,8 @@ def write_result(path, result):
 
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--base-url", required=True, help="Martin root URL, including any proxy prefix")
+    parser.add_argument("--base-url", default=os.environ.get("MARTIN_VPS_URL") or None,
+                        help="Martin root URL, including any proxy prefix (default: MARTIN_VPS_URL)")
     parser.add_argument("--source", required=True, help="Martin source ID or comma-separated composite")
     parser.add_argument("--tiles", type=Path, required=True, help="CSV with columns z,x,y in replay order")
     parser.add_argument("--config-label", required=True, help="Name of the active Martin configuration")
@@ -224,6 +225,8 @@ def parse_args():
     parser.add_argument("--config-note", help="Relevant settings and endpoint path (e.g. direct or proxy)")
     parser.add_argument("--output", type=Path, required=True, help="JSON output path (replaces an existing file)")
     args = parser.parse_args()
+    if args.base_url is None:
+        parser.error("set MARTIN_VPS_URL or pass --base-url")
     if args.concurrency < 1 or args.replays < 1:
         parser.error("--concurrency and --replays must be positive")
     if not (math.isfinite(args.warmup_seconds) and args.warmup_seconds >= 0):
@@ -235,9 +238,9 @@ def parse_args():
     try:
         url = httpx.URL(args.base_url)
     except httpx.InvalidURL:
-        parser.error("--base-url must be a valid HTTP(S) URL")
+        parser.error("--base-url / MARTIN_VPS_URL must be a valid HTTP(S) URL")
     if url.scheme not in {"http", "https"} or not url.host or any(c in args.base_url for c in "?#") or url.userinfo:
-        parser.error("--base-url must be an HTTP(S) URL without credentials, a query, or a fragment")
+        parser.error("--base-url / MARTIN_VPS_URL must be an HTTP(S) URL without credentials, a query, or a fragment")
     args.base_url = str(url).rstrip("/")
     args.tile_content_type = [value.strip().lower() for value in args.tile_content_type]
     if args.output.resolve() == args.tiles.resolve():
