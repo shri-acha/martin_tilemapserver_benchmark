@@ -1,5 +1,20 @@
 # Benchmark results
 
+## GitHub Actions synthetic map traffic
+
+[GitHub Actions run 47514284986](https://github.com/shri-acha/martin_tilemapserver_benchmark/actions/runs/47514284986) passed on 2026-12-05: **79,872 measured tile requests across 18 runs, with zero measured or warm-up failures**. Martin 1.16.1 and the Python client shared an Ubuntu runner. The browsing workload simulates 32 sessions with neighboring viewport requests, zoom-ins, and returns to a frequently visited area. The revisit workload loops over four tiles. Each row is the median of three trials.
+
+| Traffic | Concurrency | Total cache | Successful tiles/s | p50 latency (ms) | p95 latency (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Browse | 8 | 0 MB | 1,293.35 | 5.37 | 5.89 |
+| Browse | 8 | 64 MB | 1,309.56 | 5.20 | 5.70 |
+| Browse | 32 | 0 MB | 765.76 | 30.91 | 112.66 |
+| Browse | 32 | 64 MB | 778.53 | 29.70 | 111.79 |
+| Revisit | 32 | 0 MB | 788.33 | 29.41 | 110.05 |
+| Revisit | 32 | 64 MB | 796.66 | 28.93 | 109.18 |
+
+**Proof:** The [Actions job](https://github.com/shri-acha/martin_tilemapserver_benchmark/actions/runs/47514284986/job/145656229997) has the per-trial logs. The [workflow artifact](https://github.com/shri-acha/martin_tilemapserver_benchmark/actions/runs/47514284986/artifacts/15930303146) contains the summary, generated workload CSV, and raw request data (`traffic-runs.json.gz`, SHA-256 `c9d6ef1ba5e55fc54d328294599fa6fc1d45b8205a6728d9edebee8a13fd0d56`). Actions retains the artifact for 30 days. Run the [workflow](.github/workflows/traffic.yml) again from the Actions tab to generate a fresh artifact.
+
 ## Local Martin: cache disabled vs. 64 MB total cache
 
 Measured on 2026-12-05 against Martin **1.16.1** in Docker on an AMD Ryzen 5 5500U Linux host. The Python 3.14.6 client ran on the same host over loopback without a reverse proxy. The MBTiles fixture contains 16 synthetic PNG tiles. No VPS measurements are included.

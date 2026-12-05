@@ -16,7 +16,11 @@ Alternatively, run commands below with `uv run --no-project --with-requirements 
 
 ## Choose a workload and run it
 
-Use Martin's `/catalog` endpoint or your map's configuration to find the tile source ID. The runner requests `BASE_URL/SOURCE/z/x/y`, preserving any reverse-proxy prefix in `BASE_URL`. Save known, non-empty Web Mercator tiles from the deployed dataset in CSV files with a `z,x,y` header, in request order:
+Set `MARTIN_VPS_URL` to the Martin root URL, including any reverse-proxy prefix. Leave out the source ID and tile coordinates. An explicit `--base-url` overrides the environment variable.
+
+If you put `MARTIN_VPS_URL=https://tiles.example.com` in a local `.env`, skip the `export` below and use `uv run --env-file .env --no-project --with-requirements requirements.txt python` in place of `python`. Git ignores `.env`.
+
+Use Martin's `/catalog` endpoint or your map's configuration to find the tile source ID. The runner requests `BASE_URL/SOURCE/z/x/y` and accepts raster image responses by default. Save known, non-empty Web Mercator tiles from the deployed dataset in CSV files with a `z,x,y` header, in request order:
 
 - [`workloads/pan.csv`](workloads/pan.csv) shows a sweep across neighboring tiles at two zooms. For cache-size comparisons, use a larger working set that puts pressure on the baseline cache.
 - [`workloads/revisit.csv`](workloads/revisit.csv) repeatedly requests a small subset of the pan tiles to measure a hot working set.
@@ -24,8 +28,9 @@ Use Martin's `/catalog` endpoint or your map's configuration to find the tile so
 The included coordinates are examples. Replace them if your source doesn't serve those tiles. Repeated rows are preserved.
 
 ```bash
-python benchmark.py --base-url https://tiles.example.com --source my_tiles \
-  --tiles workloads/pan.csv --config-label baseline \
+export MARTIN_VPS_URL='https://tiles.example.com/martin'
+python benchmark.py --source my_raster_source \
+  --tiles path/to/raster-pan.csv --config-label baseline \
   --concurrency 8 --warmup-seconds 15 --replays 25 \
   --output results/baseline-pan-c8-r1.json
 ```
@@ -39,12 +44,16 @@ Optionally record `--martin-version`, `--dataset-revision`, `--source-type`, and
 3. Run each workload at concurrency `1` and `8`, with three trials for each combination. Alternate baseline and variant trials where practical. Keep `--warmup-seconds`, `--replays`, and `--timeout` fixed for matching trials. Adjust replay count before the comparison if runs are too short to produce stable results; record CPU and memory separately if VPS metrics are available.
 4. Compare the median of the three runs' p95 latencies and the median of their successful tiles/second. Check the spread and error rate in each run. A difference smaller than ordinary run-to-run variation is inconclusive.
 
+For a raster baseline, record the source format (e.g. MBTiles or PMTiles), Martin workers and cache size, VPS CPU and memory, where the source is stored, and any proxy or CDN caching. If the hot revisit workload improves while the wider pan workload still drives disk or remote-storage reads, test a larger Martin cache within the VPS memory budget. If CPU is saturated and throughput stalls as concurrency rises, test worker count against available vCPUs. If direct Martin is fast but the public endpoint is slow, check proxy or CDN cache hits and tile cache headers before tuning Martin.
+
 ## Inferred consequences
 
-These observations come from [the local Martin 1.16.1 cache comparison](RESULTS.md), using a small synthetic MBTiles source. They do not measure the deployed VPS.
+These observations come from [the GitHub Actions traffic test](RESULTS.md#github-actions-synthetic-map-traffic) and [the local cache comparison](RESULTS.md#local-martin-cache-disabled-vs-64-mb-total-cache). Both used synthetic MBTiles sources.
 
 | Observation | What it means for the VPS benchmark |
 | --- | --- |
+| In Actions, all 79,872 measured requests succeeded. For simulated browsing, median p95 rose from about 6 ms at concurrency 8 to 112 ms at 32 with either cache setting. | Include a concurrency sweep and measure both client and server utilization. The CI runner shared CPU between them, so the source of the slowdown is unknown. |
+| In Actions, enabling the cache changed median browsing throughput by less than 2% at both concurrency levels; the trial ranges overlapped. | The Actions run verifies that both settings handle the simulated traffic. It does not establish a browsing throughput improvement on the VPS. |
 | At concurrency 1, every cache-enabled pan run served more tiles per second than any cache-disabled pan run. The p95 ranges overlapped. | Test whether the real pan workload also gains throughput; the local trials do not establish a repeatable tail-latency improvement. |
 | At concurrency 8, throughput and p95 ranges overlapped for both workloads. | There is no clear winner at this load. Use longer trials with real traffic patterns before choosing a cache setting. |
 | All 12,288 measured tile requests succeeded. | The fixture confirmed that both configurations served the workload. It gives no estimate of production reliability. |
