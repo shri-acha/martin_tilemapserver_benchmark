@@ -21,8 +21,11 @@ jobs:
     env:
       NO_PROXY: localhost,127.0.0.1
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.13'
       - run: python -m pip install -r requirements.txt
@@ -38,7 +41,7 @@ jobs:
           fi
       - name: Upload traffic evidence
         if: ${{ always() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: martin-traffic-results
           path: results/
