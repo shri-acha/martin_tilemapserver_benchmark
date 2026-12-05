@@ -1,10 +1,12 @@
 """Reproduce the local Martin cache comparison (requires Docker and httpx)."""
 
+import argparse
 import csv
 import gzip
 import hashlib
 import json
 import platform
+import random
 import sqlite3
 import struct
 import subprocess
@@ -14,6 +16,7 @@ import time
 import zlib
 from contextlib import contextmanager
 from pathlib import Path
+from statistics import median
 from urllib.request import urlopen
 
 
@@ -41,12 +44,30 @@ def tile_png(z, x, y):
     )
 
 
-def create_fixture(path):
+def write_browse_workload(path):
+    """Simulate sessions with local pans, zoom-ins, and occasional returns to a hot area."""
+    rng = random.Random(20261205)
+    with path.open("w", newline="") as file:
+        writer = csv.writer(file)
+        writer.writerow(("z", "x", "y"))
+        for session in range(32):
+            if session % 4 == 0:
+                x, y = 650, 1580
+            else:
+                x, y = rng.randrange(630, 680), rng.randrange(1560, 1610)
+            for dx in (0, 1, 2):
+                writer.writerows((12, x + dx + i, y + j) for j in range(3) for i in range(3))
+            writer.writerows((13, 2 * (x + 2) + i, 2 * y + j) for j in range(3) for i in range(3))
+
+
+def create_fixture(path, workloads):
     digest = hashlib.sha256()
     coordinates = set()
-    for workload in ("pan", "revisit"):
-        with (ROOT / "workloads" / f"{workload}.csv").open(newline="") as file:
-            coordinates.update(tuple(map(int, row)) for row in list(csv.reader(file))[1:])
+    for workload in workloads:
+        with workload.open(newline="") as file:
+            reader = csv.reader(file)
+            next(reader)
+            coordinates.update(tuple(map(int, row)) for row in reader)
 
     with sqlite3.connect(path) as database:
         database.executescript("""
@@ -88,7 +109,37 @@ def martin(directory, cache_mb):
         command("docker", "stop", container)
 
 
-def main(output):
+def traffic_report(runs):
+    groups = {}
+    failures = 0
+    warmup_failures = 0
+    requests = 0
+    for run in runs:
+        settings = run["result"]["settings"]
+        summary = run["result"]["summary"]
+        requests += summary["requests"]
+        failures += summary["requests"] - summary["successes"]
+        warmup_failures += sum(run["result"]["warmup"]["errors"].values())
+        groups.setdefault((run["workload"], settings["concurrency"], run["cache_mb"]), []).append(summary)
+    lines = [
+        "## Martin synthetic traffic test", "",
+        f"{len(runs)} measured runs, {requests:,} tile requests, {failures:,} failed. "
+        f"Warm-up failures: {warmup_failures:,}.", "",
+        "| Traffic | Concurrency | Cache (MB) | Tiles/s | p50 (ms) | p95 (ms) | Errors |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    for (workload, concurrency, cache_mb), summaries in sorted(groups.items()):
+        metrics = []
+        for key in ("successful_tiles_per_second", "p50_ms", "p95_ms"):
+            values = [summary[key] for summary in summaries if summary[key] is not None]
+            metrics.append(f"{median(values):.2f}" if values else "—")
+        errors = sum(summary["requests"] - summary["successes"] for summary in summaries)
+        lines.append(f"| {workload} | {concurrency} | {cache_mb} | {' | '.join(metrics)} | {errors} |")
+    lines.extend(["", "Rates and latencies are medians across trials. Raw samples are in the workflow artifact.", ""])
+    return "\n".join(lines), failures + warmup_failures
+
+
+def main(output, traffic_summary):
     proof = {
         "image": IMAGE,
         "martin_version": command("docker", "run", "--rm", IMAGE, "--version"),
@@ -98,19 +149,29 @@ def main(output):
     }
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
-        revision = create_fixture(directory / "fixture.mbtiles")
+        workloads = {name: ROOT / "workloads" / f"{name}.csv" for name in ("pan", "revisit")}
+        cases = CASES
+        if traffic_summary:
+            workloads["browse"] = directory / "browse.csv"
+            write_browse_workload(workloads["browse"])
+            (output.parent / "browse.csv").write_bytes(workloads["browse"].read_bytes())
+            cases = [("browse", 8), ("browse", 32), ("revisit", 32)]
+        revision = create_fixture(directory / "fixture.mbtiles", workloads.values())
         for trial, cache_sizes in enumerate(((0, 64), (64, 0), (0, 64)), start=1):
             for cache_mb in cache_sizes:
                 with martin(directory, cache_mb) as (url, container):
                     start_log = subprocess.run(
                         ["docker", "logs", container], capture_output=True, text=True, check=True
                     )
-                    for workload, concurrency in CASES:
+                    for workload, concurrency in cases:
                         result_path = directory / "run.json"
+                        result_path.unlink(missing_ok=True)
+                        replays = {"browse": 4, "revisit": 256}[workload] if traffic_summary else 32
                         args = [
                             "benchmark.py", "--base-url", url, "--source", "fixture",
-                            "--tiles", f"workloads/{workload}.csv", "--config-label", f"cache-{cache_mb}mb",
-                            "--concurrency", str(concurrency), "--warmup-seconds", "1", "--replays", "32",
+                            "--tiles", str(workloads[workload]), "--config-label", f"cache-{cache_mb}mb",
+                            "--concurrency", str(concurrency), "--warmup-seconds", "2" if traffic_summary else "1",
+                            "--replays", str(replays),
                             "--martin-version", proof["martin_version"], "--dataset-revision", revision,
                             "--source-type", "MBTiles", "--config-note", f"--workers 2 --cache-size {cache_mb}; Docker loopback",
                             "--output", str(result_path),
@@ -127,9 +188,16 @@ def main(output):
                         })
 
     output.write_bytes(gzip.compress(json.dumps(proof, separators=(",", ":")).encode(), mtime=0))
+    if traffic_summary:
+        report, failures = traffic_report(proof["runs"])
+        traffic_summary.write_text(report, encoding="utf-8")
+        return int(failures > 0)
+    return 0
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        raise SystemExit("usage: python evidence/run_local.py OUTPUT.json.gz")
-    main(Path(sys.argv[1]))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--traffic-summary", type=Path, help="Run the simulated traffic test and write its Markdown summary")
+    args = parser.parse_args()
+    raise SystemExit(main(args.output, args.traffic_summary))
